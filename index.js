@@ -14,6 +14,8 @@ const DEFAULT_SETTINGS = Object.freeze({
     showFloatingPill: false,
     autoRetryEnabled: true,
     autoSwitchRegion: true,
+    preferPrimaryRegion: true,
+    primaryRegion: '', // 留空则默认取 regions[0]（例如 global）
     retryDelaySec: 3,
     maxRetriesPerRegion: 1,
     floatingPillPos: null, // { left: number, top: number }
@@ -30,6 +32,8 @@ const RATE_LIMIT_PATTERNS = [
 const retryState = {
     retryCountInCurrentRegion: 0,
     regionsTriedInCycle: 0,
+    triedFallbackRegions: new Set(),
+    hasTriedPrimary: false,
     pendingTimer: null,
     last429HandledAt: 0,
     isAutoTriggering: false,
@@ -408,6 +412,60 @@ function refreshAllUi() {
 function resetRetryCounters() {
     retryState.retryCountInCurrentRegion = 0;
     retryState.regionsTriedInCycle = 0;
+    retryState.triedFallbackRegions.clear();
+    retryState.hasTriedPrimary = false;
+}
+
+function getPrimaryRegion(settings) {
+    const custom = String(settings.primaryRegion || '').trim();
+    if (custom && settings.regions.includes(custom)) {
+        return custom;
+    }
+    return settings.regions[0] || '';
+}
+
+/**
+ * 计算下一次 429 自动切换的目标区域
+ * 返回 { region: string, isPrimaryProbe: boolean } 或 null（本轮所有区域均已尝试完毕）
+ */
+function pickNextFailoverRegion(currentRegion, settings) {
+    const regions = settings.regions;
+    if (regions.length <= 1) return null;
+
+    if (settings.preferPrimaryRegion) {
+        const primary = getPrimaryRegion(settings);
+        const fallbacks = regions.filter((r) => r !== primary);
+
+        if (primary && fallbacks.length > 0) {
+            if (currentRegion === primary) {
+                retryState.hasTriedPrimary = true;
+                const nextFallback = fallbacks.find((r) => !retryState.triedFallbackRegions.has(r));
+                if (!nextFallback) return null;
+                return { region: nextFallback, isPrimaryProbe: false };
+            }
+
+            // 当前在备用区域（或列表外区域）遇到 429
+            if (fallbacks.includes(currentRegion)) {
+                retryState.triedFallbackRegions.add(currentRegion);
+            }
+
+            const hasRemainingFallback = fallbacks.some((r) => !retryState.triedFallbackRegions.has(r));
+            // 还有未尝试的备用区，或者本轮还没试过主区域 -> 优先回切主区域试探
+            if (hasRemainingFallback || !retryState.hasTriedPrimary) {
+                return { region: primary, isPrimaryProbe: true };
+            }
+            return null;
+        }
+    }
+
+    // 普通顺序轮询模式
+    if (retryState.regionsTriedInCycle + 1 >= regions.length) {
+        return null;
+    }
+    retryState.regionsTriedInCycle += 1;
+    const idx = regions.indexOf(currentRegion);
+    const nextRegion = idx === -1 ? regions[0] : regions[(idx + 1) % regions.length];
+    return { region: nextRegion, isPrimaryProbe: false };
 }
 
 function cancelPendingRetry(notify = false) {
@@ -502,7 +560,8 @@ function handleVertex429() {
 
     // 情况 2：当前区域重试次数已用完，判断是否自动切换下一个区域
     if (settings.autoSwitchRegion && settings.regions.length > 1) {
-        if (retryState.regionsTriedInCycle + 1 >= settings.regions.length) {
+        const nextPick = pickNextFailoverRegion(currentRegion, settings);
+        if (!nextPick) {
             resetRetryCounters();
             if (window.toastr) {
                 toastr.error(
@@ -515,17 +574,15 @@ function handleVertex429() {
         }
 
         const prevRegion = currentRegion;
-        retryState.regionsTriedInCycle += 1;
         retryState.retryCountInCurrentRegion = 0;
 
-        const nextRegion = cycleNextRegion({ silent: true, resetRetry: false });
+        applyRegion(nextPick.region, { silent: true, resetRetry: false });
 
         if (window.toastr) {
-            toastr.info(
-                `[${prevRegion}] 持续 429，已自动切至 [${nextRegion}]，${delaySec} 秒后重试...`,
-                'Vertex 自动切区',
-                { timeOut: delaySec * 1000 },
-            );
+            const msg = nextPick.isPrimaryProbe
+                ? `[${prevRegion}] 持续 429，优先回切主区域 [${nextPick.region}] 试探，${delaySec} 秒后重试...`
+                : `[${prevRegion}] 持续 429，已切换至未用区域 [${nextPick.region}]，${delaySec} 秒后重试...`;
+            toastr.info(msg, 'Vertex 自动切区', { timeOut: delaySec * 1000 });
         }
 
         retryState.pendingTimer = setTimeout(() => {
@@ -629,6 +686,8 @@ function syncSettingsPanelValues() {
     setChecked('vrs_show_floating_pill', s.showFloatingPill);
     setChecked('vrs_auto_retry_enabled', s.autoRetryEnabled);
     setChecked('vrs_auto_switch_region', s.autoSwitchRegion);
+    setChecked('vrs_prefer_primary_region', s.preferPrimaryRegion);
+    setVal('vrs_primary_region_input', s.primaryRegion || '');
     setVal('vrs_retry_delay_sec', s.retryDelaySec);
     setVal('vrs_max_retries_per_region', s.maxRetriesPerRegion);
 }
@@ -666,6 +725,15 @@ async function mountSettingsPanel() {
     bindCheckbox('vrs_show_floating_pill', 'showFloatingPill');
     bindCheckbox('vrs_auto_retry_enabled', 'autoRetryEnabled');
     bindCheckbox('vrs_auto_switch_region', 'autoSwitchRegion');
+    bindCheckbox('vrs_prefer_primary_region', 'preferPrimaryRegion');
+
+    const primaryInput = document.getElementById('vrs_primary_region_input');
+    primaryInput?.addEventListener('change', () => {
+        const s = getSettings();
+        s.primaryRegion = String(primaryInput.value || '').trim();
+        primaryInput.value = s.primaryRegion;
+        saveSettings();
+    });
 
     const delayInput = document.getElementById('vrs_retry_delay_sec');
     delayInput?.addEventListener('change', () => {

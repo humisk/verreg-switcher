@@ -50,6 +50,22 @@
                     <input id="vrs_auto_switch_region" type="checkbox" />
                     <span>当前区域重试仍失败时，自动切换到下一个区域</span>
                 </label>
+                <label class="checkbox_label" for="vrs_prefer_primary_region">
+                    <input id="vrs_prefer_primary_region" type="checkbox" />
+                    <span>备用区域 429 时，优先回切主区域试探（不行再切下一个未用区域）</span>
+                </label>
+
+                <div class="vrs-field">
+                    <label for="vrs_primary_region_input" class="vrs-label">
+                        优先主区域（留空默认取区域列表第一个，如 <code>global</code>）
+                    </label>
+                    <input
+                        id="vrs_primary_region_input"
+                        type="text"
+                        class="text_pole"
+                        placeholder="global"
+                    />
+                </div>
 
                 <div class="vrs-grid-2">
                     <div class="vrs-field">

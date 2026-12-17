@@ -1,31 +1,40 @@
 # Vertex 区域快捷切换 & 429 自动重试（SillyTavern 扩展）
 
-专为 SillyTavern（酒馆）Google Vertex AI 渠道打造的轻量前端扩展。
+专为 **SillyTavern（酒馆）** Google Vertex AI 渠道打造的轻量前端扩展，支持一键切换区域、429 自动重试与主区域优先回切，以及与 `ST-Vertex-PayGo` 插件的 Flex/Standard 层级自动联动。
 
-## 功能
+## ✨ 主要功能
 
-1. **快捷切换 Vertex 区域**
-   - 默认提供 `global`、`eu`、`us` 三个区域按钮，可在扩展设置中自由增删改。
-   - **API 连接面板**：直接显示在 `#vertexai_region` 输入框正下方，点击即填入并保存。
-   - **魔法棒扩展菜单（🪄）**：官方标准扩展入口，不占用聊天输入框空间，零冲突；可点具体区域，也可点整行循环切换。
-   - **迷你悬浮胶囊（可选）**：默认关闭，在扩展设置里可打开；支持手机触屏拖动，点击切换下一个区域。
+### 1. 多入口一键切区
+- 默认提供 `global`、`eu`、`us` 三个常用区域，可在扩展设置中自由增删改。
+- **API 连接面板**：直接显示在 Vertex 区域输入框（`#vertexai_region`）正下方，点击即填入并自动保存。
+- **魔法棒扩展菜单（🪄）**：官方标准扩展入口，不占用聊天输入框空间；可点击具体区域直达，也可点击整行循环切换。
+- **迷你悬浮胶囊（可选）**：默认关闭，可在扩展设置中开启；支持手机触屏与鼠标拖动并记住位置，点击切换下一个区域。
 
-2. **429 自动重试 & 自动切区（可开关）**
-   - 自动检测 Vertex AI 返回的 `429` / `RESOURCE_EXHAUSTED` / `Too Many Requests` 错误。
-   - 可配置等待秒数与单区重试次数；重试仍失败时自动切换到下一个区域继续重试。
-   - 轮完所有配置区域一圈后自动停止，避免死循环；手动点击停止生成或切换聊天会立即取消重试。
-   - 关闭总开关即可作为纯手动快捷切区工具使用。
+### 2. 429 自动重试 & 主区域优先回切（可开关）
+- 自动检测 Vertex AI 返回的 `429` / `RESOURCE_EXHAUSTED` / `Too Many Requests` 错误。
+- 支持自定义**重试等待秒数**与**单区重试次数**，重试仍失败时自动切换区域继续尝试。
+- **主区域优先回切**：开启后（默认以列表第一个区域如 `global` 为主区域），当备用区域（如 `eu`）遇到 429 时，会优先回切 `global` 试探，仍失败再切换到下一个未尝试的备用区域（如 `us`），轮完所有区域自动停止，防止死循环。
+- 手动点击停止生成、发送新消息、切换聊天或手动切区时，立即取消自动重试。
+- 关闭总开关即可作为纯手动快捷切区工具使用。
 
-## 安卓端安装方式
+### 3. ST-Vertex-PayGo 服务层级自动联动（可选）
+- 自动检测是否安装了 `ST-Vertex-PayGo` 插件（无需修改对方源码，零冲突）。
+- 在 `global` 区域且使用配置好的模型（默认：`gemini-3.1-pro-preview`、`gemini-3.8-flash`，可自定义）时，自动将 PayGo 切换为 **Flex**。
+- 切换到 `eu` / `us` 区域或其他模型时，自动切回 **Standard**，避免区域或模型不兼容报错。
+- 在 `global` 下手动选择 **Priority** 时保持不变，不会覆盖。
 
-### 方式一：通过 GitHub 仓库一键导入（推荐）
-1. 在 GitHub 上新建一个公开仓库（例如 `st-vertex-region-switcher`），将本目录中的所有文件推送上去。
-2. 在安卓酒馆中打开 **扩展（Extensions）→ 安装扩展（Install extension）**。
-3. 粘贴你的 GitHub 仓库链接并确认安装，刷新页面即可。
-4. 后续代码更新时，只需在酒馆扩展列表里点击「更新」即可。
+---
 
-### 方式二：纯本地导入
-将本目录整体复制到酒馆的扩展目录：
-- `data/default-user/extensions/vertex-region-switcher/`（或 `public/scripts/extensions/third-party/vertex-region-switcher/`）
+## 📦 安装方式
 
-然后重启或刷新酒馆网页即可。
+### 在 SillyTavern 中直接安装（推荐，PC / 安卓通用）
+1. 打开 SillyTavern → 点击顶部 **扩展（Extensions）** → **安装扩展（Install extension）**。
+2. 粘贴本仓库地址并确认安装：
+   ```text
+   https://github.com/humisk/verreg-switcher
+   ```
+3. 安装完成后刷新页面即可使用。后续更新直接在扩展列表点击 **更新** 即可。
+
+### 手动安装
+将本仓库下载并放入 SillyTavern 的扩展目录，然后刷新网页：
+- `data/default-user/extensions/verreg-switcher/`（或 `public/scripts/extensions/third-party/verreg-switcher/`）

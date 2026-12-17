@@ -18,6 +18,8 @@ const DEFAULT_SETTINGS = Object.freeze({
     primaryRegion: '', // 留空则默认取 regions[0]（例如 global）
     retryDelaySec: 3,
     maxRetriesPerRegion: 1,
+    paygoSyncEnabled: true,
+    flexModels: ['gemini-3.1-pro-preview', 'gemini-3.8-flash'],
     floatingPillPos: null, // { left: number, top: number }
 });
 
@@ -63,6 +65,9 @@ function getSettings() {
     if (!Array.isArray(s.regions) || s.regions.length === 0) {
         s.regions = [...DEFAULT_SETTINGS.regions];
     }
+    if (!Array.isArray(s.flexModels)) {
+        s.flexModels = [...DEFAULT_SETTINGS.flexModels];
+    }
     return s;
 }
 
@@ -87,6 +92,19 @@ function parseRegionsText(text) {
     return unique.length > 0 ? unique : [...DEFAULT_SETTINGS.regions];
 }
 
+function parseFlexModelsText(text) {
+    const list = String(text || '')
+        .split(/[,，\n\r]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+    const unique = [];
+    for (const m of list) {
+        if (!unique.includes(m)) unique.push(m);
+    }
+    return unique;
+}
+
 function getRegionInput() {
     return document.getElementById('vertexai_region');
 }
@@ -94,6 +112,86 @@ function getRegionInput() {
 function getCurrentRegion() {
     const input = getRegionInput();
     return input ? String(input.value || '').trim() : '';
+}
+
+function normalizeModelName(name) {
+    return String(name || '')
+        .trim()
+        .replace(/^(?:models\/|google\/)/i, '')
+        .toLowerCase();
+}
+
+function getCurrentVertexModel() {
+    const select = document.getElementById('model_vertexai_select');
+    if (select && select.value) {
+        return String(select.value).trim();
+    }
+    const ctx = getContext();
+    const fallback = ctx?.chatCompletionSettings?.vertexai_model;
+    return fallback ? String(fallback).trim() : '';
+}
+
+function isFlexPreferredModel(modelName, settings) {
+    const normalized = normalizeModelName(modelName);
+    if (!normalized) return false;
+    const list = Array.isArray(settings.flexModels) ? settings.flexModels : [];
+    return list.some((item) => normalizeModelName(item) === normalized);
+}
+
+/**
+ * 与 ST-Vertex-PayGo 插件联动：
+ * - 当前在 global 且命中 Flex 模型列表 -> standard 自动升为 flex（保留手动 priority）
+ * - 当前在非 global（如 eu/us） -> 强制切回 standard（避免被 PayGo 拦截）
+ * - 当前在 global 但模型不在 Flex 列表 -> 若当前是 flex 则自动切回 standard（保留手动 priority）
+ */
+function syncPayGoTier({ silent = false } = {}) {
+    const settings = getSettings();
+    if (!settings.paygoSyncEnabled) return false;
+    if (!isUsingVertexAi()) return false;
+
+    const tierSelect = document.getElementById('vertex-paygo-tier');
+    if (!tierSelect) return false;
+
+    const currentTier = String(tierSelect.value || '').trim().toLowerCase();
+    const currentRegion = getCurrentRegion().toLowerCase();
+    const currentModel = getCurrentVertexModel();
+    const isGlobal = currentRegion === 'global';
+    const wantFlex = isGlobal && isFlexPreferredModel(currentModel, settings);
+
+    let targetTier = null;
+    if (!isGlobal) {
+        // eu / us 等非 global 区域不支持 Flex / Priority
+        if (currentTier !== 'standard') {
+            targetTier = 'standard';
+        }
+    } else if (wantFlex) {
+        // global + 命中 Flex 模型：仅在 standard 时切到 flex，尊重手动 priority
+        if (currentTier === 'standard') {
+            targetTier = 'flex';
+        }
+    } else {
+        // global + 非 Flex 模型（如 Gemini 4）：若停留在 flex 则切回 standard，尊重手动 priority
+        if (currentTier === 'flex') {
+            targetTier = 'standard';
+        }
+    }
+
+    if (!targetTier || targetTier === currentTier) return false;
+
+    const hasOption = Array.from(tierSelect.options || []).some((opt) => opt.value === targetTier);
+    if (!hasOption) return false;
+
+    tierSelect.value = targetTier;
+    tierSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    if (window.jQuery) {
+        window.jQuery(tierSelect).trigger('change');
+    }
+
+    if (!silent && window.toastr) {
+        const label = targetTier === 'flex' ? 'Flex' : 'Standard';
+        toastr.info(`已自动联动 PayGo 层级：${label}`, 'Vertex PayGo 联动', { timeOut: 1600 });
+    }
+    return true;
 }
 
 function isUsingVertexAi() {
@@ -140,6 +238,9 @@ function applyRegion(region, { silent = false, resetRetry = true } = {}) {
         cancelPendingRetry(false);
         resetRetryCounters();
     }
+
+    // 切区后同步联动 ST-Vertex-PayGo 服务层级
+    syncPayGoTier({ silent });
 
     refreshAllUi();
 
@@ -690,6 +791,8 @@ function syncSettingsPanelValues() {
     setVal('vrs_primary_region_input', s.primaryRegion || '');
     setVal('vrs_retry_delay_sec', s.retryDelaySec);
     setVal('vrs_max_retries_per_region', s.maxRetriesPerRegion);
+    setChecked('vrs_paygo_sync_enabled', s.paygoSyncEnabled);
+    setVal('vrs_flex_models_input', (s.flexModels || []).join(', '));
 }
 
 async function mountSettingsPanel() {
@@ -726,6 +829,7 @@ async function mountSettingsPanel() {
     bindCheckbox('vrs_auto_retry_enabled', 'autoRetryEnabled');
     bindCheckbox('vrs_auto_switch_region', 'autoSwitchRegion');
     bindCheckbox('vrs_prefer_primary_region', 'preferPrimaryRegion');
+    bindCheckbox('vrs_paygo_sync_enabled', 'paygoSyncEnabled');
 
     const primaryInput = document.getElementById('vrs_primary_region_input');
     primaryInput?.addEventListener('change', () => {
@@ -733,6 +837,15 @@ async function mountSettingsPanel() {
         s.primaryRegion = String(primaryInput.value || '').trim();
         primaryInput.value = s.primaryRegion;
         saveSettings();
+    });
+
+    const flexModelsInput = document.getElementById('vrs_flex_models_input');
+    flexModelsInput?.addEventListener('change', () => {
+        const s = getSettings();
+        s.flexModels = parseFlexModelsText(flexModelsInput.value);
+        flexModelsInput.value = s.flexModels.join(', ');
+        saveSettings();
+        syncPayGoTier({ silent: false });
     });
 
     const delayInput = document.getElementById('vrs_retry_delay_sec');
@@ -757,10 +870,15 @@ async function mountSettingsPanel() {
     const resetBtn = document.getElementById('vrs_reset_defaults_btn');
     resetBtn?.addEventListener('click', () => {
         const s = getSettings();
-        Object.assign(s, { ...DEFAULT_SETTINGS, regions: [...DEFAULT_SETTINGS.regions] });
+        Object.assign(s, {
+            ...DEFAULT_SETTINGS,
+            regions: [...DEFAULT_SETTINGS.regions],
+            flexModels: [...DEFAULT_SETTINGS.flexModels],
+        });
         saveSettings();
         syncSettingsPanelValues();
         refreshAllUi();
+        syncPayGoTier({ silent: true });
         if (window.toastr) {
             toastr.info('已恢复默认设置', 'Vertex 切区');
         }
@@ -768,16 +886,27 @@ async function mountSettingsPanel() {
 }
 
 function bindGlobalListeners() {
-    // 监听手动修改 #vertexai_region 输入框时同步按钮高亮
+    // 监听手动修改 #vertexai_region 输入框或切换 Vertex 模型时，同步按钮高亮与 PayGo 层级
     document.addEventListener('input', (e) => {
         if (e.target && e.target.id === 'vertexai_region') {
             refreshAllUi();
         }
     });
     document.addEventListener('change', (e) => {
-        if (e.target && e.target.id === 'vertexai_region') {
+        if (!e.target) return;
+        if (e.target.id === 'vertexai_region') {
             refreshAllUi();
+            syncPayGoTier({ silent: false });
+        } else if (e.target.id === 'model_vertexai_select') {
+            syncPayGoTier({ silent: false });
+        } else if (e.target.id === 'chat_completion_source') {
+            setTimeout(() => syncPayGoTier({ silent: true }), 150);
         }
+    });
+
+    // ST-Vertex-PayGo 初始化就绪事件
+    window.addEventListener('st-vertex-paygo:ready', () => {
+        setTimeout(() => syncPayGoTier({ silent: true }), 200);
     });
 
     // 用户手动点击停止生成按钮 -> 立刻取消自动重试
@@ -844,8 +973,11 @@ async function init() {
     bindGlobalListeners();
     refreshAllUi();
 
-    // 兜底：部分酒馆配置在页面加载后异步填充 #vertexai_region 的初始值
-    setTimeout(refreshAllUi, 1200);
+    // 兜底：部分酒馆配置与 PayGo 控件在页面加载后异步填充
+    setTimeout(() => {
+        refreshAllUi();
+        syncPayGoTier({ silent: true });
+    }, 1500);
 }
 
 if (window.jQuery) {

@@ -96,6 +96,30 @@
                 </small>
             </div>
 
+            <hr class="sysHR" />
+
+            <div class="vrs-section">
+                <div class="vrs-section-title">ST-Vertex-PayGo 层级自动联动</div>
+                <label class="checkbox_label" for="vrs_paygo_sync_enabled">
+                    <input id="vrs_paygo_sync_enabled" type="checkbox" />
+                    <span>自动联动 PayGo 服务层级（仅在检测到 ST-Vertex-PayGo 插件时生效）</span>
+                </label>
+                <div class="vrs-field">
+                    <label for="vrs_flex_models_input" class="vrs-label">
+                        在 <code>global</code> 区域自动切为 Flex 的模型（英文逗号或换行分隔）
+                    </label>
+                    <input
+                        id="vrs_flex_models_input"
+                        type="text"
+                        class="text_pole"
+                        placeholder="gemini-3.1-pro-preview, gemini-3.8-flash"
+                    />
+                </div>
+                <small class="vrs-hint">
+                    规则：位于 <code>global</code> 且命中上述模型时自动切为 <b>Flex</b>；切到 <code>eu/us</code> 或其他模型时自动切回 <b>Standard</b>（手动选 <b>Priority</b> 时在 global 下保持不变）。
+                </small>
+            </div>
+
             <div class="vrs-actions">
                 <button id="vrs_reset_defaults_btn" type="button" class="menu_button">
                     <i class="fa-solid fa-rotate-left"></i>

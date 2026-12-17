@@ -1,0 +1,12 @@
+{
+    "display_name": "Vertex 区域快捷切换 & 429自动重试",
+    "loading_order": 50,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "Custom",
+    "version": "1.0.0",
+    "homePage": "https://github.com/humisk/verreg-switcher",
+    "auto_update": true
+}

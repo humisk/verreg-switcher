@@ -1,0 +1,91 @@
+<div id="vertex_region_switcher_settings" class="vrs-settings">
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>Vertex 区域快捷切换 &amp; 429重试</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+            <div class="vrs-section">
+                <label for="vrs_regions_input" class="vrs-label">
+                    常用区域列表（用英文逗号或换行分隔）
+                </label>
+                <input
+                    id="vrs_regions_input"
+                    type="text"
+                    class="text_pole"
+                    placeholder="global, eu, us"
+                />
+                <small class="vrs-hint">
+                    例如：<code>global, eu, us</code> 或 <code>global, us-central1, europe-west1</code>
+                </small>
+            </div>
+
+            <hr class="sysHR" />
+
+            <div class="vrs-section">
+                <div class="vrs-section-title">快捷入口显示位置</div>
+                <label class="checkbox_label" for="vrs_show_api_bar">
+                    <input id="vrs_show_api_bar" type="checkbox" />
+                    <span>API 连接面板区域输入框下方</span>
+                </label>
+                <label class="checkbox_label" for="vrs_show_ext_menu">
+                    <input id="vrs_show_ext_menu" type="checkbox" />
+                    <span>魔法棒扩展菜单（🪄）中显示</span>
+                </label>
+                <label class="checkbox_label" for="vrs_show_floating_pill">
+                    <input id="vrs_show_floating_pill" type="checkbox" />
+                    <span>屏幕侧边迷你悬浮胶囊（可拖动，点击切下一个区）</span>
+                </label>
+            </div>
+
+            <hr class="sysHR" />
+
+            <div class="vrs-section">
+                <div class="vrs-section-title">429 自动重试与切区</div>
+                <label class="checkbox_label" for="vrs_auto_retry_enabled">
+                    <input id="vrs_auto_retry_enabled" type="checkbox" />
+                    <span>启用 429 错误自动重试（关闭则为纯手动切换）</span>
+                </label>
+                <label class="checkbox_label" for="vrs_auto_switch_region">
+                    <input id="vrs_auto_switch_region" type="checkbox" />
+                    <span>当前区域重试仍失败时，自动切换到下一个区域</span>
+                </label>
+
+                <div class="vrs-grid-2">
+                    <div class="vrs-field">
+                        <label for="vrs_retry_delay_sec" class="vrs-label">重试等待时间（秒）</label>
+                        <input
+                            id="vrs_retry_delay_sec"
+                            type="number"
+                            class="text_pole"
+                            min="1"
+                            max="60"
+                            step="1"
+                        />
+                    </div>
+                    <div class="vrs-field">
+                        <label for="vrs_max_retries_per_region" class="vrs-label">单区重试次数</label>
+                        <input
+                            id="vrs_max_retries_per_region"
+                            type="number"
+                            class="text_pole"
+                            min="0"
+                            max="5"
+                            step="1"
+                        />
+                    </div>
+                </div>
+                <small class="vrs-hint">
+                    说明：单区重试设为 <code>0</code> 表示遇到 429 直接切下一个区域；最多轮完所有配置区域一圈后自动停止，防止死循环。
+                </small>
+            </div>
+
+            <div class="vrs-actions">
+                <button id="vrs_reset_defaults_btn" type="button" class="menu_button">
+                    <i class="fa-solid fa-rotate-left"></i>
+                    <span>恢复默认设置</span>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>

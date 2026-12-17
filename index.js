@@ -1,0 +1,791 @@
+/**
+ * SillyTavern Extension: Vertex Region Switcher & 429 Auto-Retry
+ * 1. Quick region chips under #vertexai_region, in the Extensions Menu (🪄), and optional floating pill.
+ * 2. Automatic 429 / RESOURCE_EXHAUSTED detection with configurable retry & region failover.
+ */
+
+const MODULE_NAME = 'vertex_region_switcher';
+const BASE_URL = new URL('.', import.meta.url).href;
+
+const DEFAULT_SETTINGS = Object.freeze({
+    regions: ['global', 'eu', 'us'],
+    showApiBar: true,
+    showExtMenu: true,
+    showFloatingPill: false,
+    autoRetryEnabled: true,
+    autoSwitchRegion: true,
+    retryDelaySec: 3,
+    maxRetriesPerRegion: 1,
+    floatingPillPos: null, // { left: number, top: number }
+});
+
+const RATE_LIMIT_PATTERNS = [
+    /\b429\b/i,
+    /RESOURCE_EXHAUSTED/i,
+    /Too Many Requests/i,
+    /Quota exceeded/i,
+    /rate\s*limit/i,
+];
+
+const retryState = {
+    retryCountInCurrentRegion: 0,
+    regionsTriedInCycle: 0,
+    pendingTimer: null,
+    last429HandledAt: 0,
+    isAutoTriggering: false,
+};
+
+function getContext() {
+    if (window.SillyTavern && typeof window.SillyTavern.getContext === 'function') {
+        return window.SillyTavern.getContext();
+    }
+    return null;
+}
+
+function getSettings() {
+    const ctx = getContext();
+    if (!ctx) return { ...DEFAULT_SETTINGS };
+
+    if (!ctx.extensionSettings[MODULE_NAME]) {
+        ctx.extensionSettings[MODULE_NAME] = { ...DEFAULT_SETTINGS, regions: [...DEFAULT_SETTINGS.regions] };
+    }
+
+    const s = ctx.extensionSettings[MODULE_NAME];
+    for (const [key, val] of Object.entries(DEFAULT_SETTINGS)) {
+        if (s[key] === undefined) {
+            s[key] = Array.isArray(val) ? [...val] : val;
+        }
+    }
+    if (!Array.isArray(s.regions) || s.regions.length === 0) {
+        s.regions = [...DEFAULT_SETTINGS.regions];
+    }
+    return s;
+}
+
+function saveSettings() {
+    const ctx = getContext();
+    if (ctx && typeof ctx.saveSettingsDebounced === 'function') {
+        ctx.saveSettingsDebounced();
+    }
+}
+
+function parseRegionsText(text) {
+    const list = String(text || '')
+        .split(/[,，\n\r]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+    // 去重并保持顺序
+    const unique = [];
+    for (const r of list) {
+        if (!unique.includes(r)) unique.push(r);
+    }
+    return unique.length > 0 ? unique : [...DEFAULT_SETTINGS.regions];
+}
+
+function getRegionInput() {
+    return document.getElementById('vertexai_region');
+}
+
+function getCurrentRegion() {
+    const input = getRegionInput();
+    return input ? String(input.value || '').trim() : '';
+}
+
+function isUsingVertexAi() {
+    const mainApi = document.getElementById('main_api');
+    if (mainApi && mainApi.value && mainApi.value !== 'openai') {
+        return false;
+    }
+    const source = document.getElementById('chat_completion_source');
+    if (source && source.value) {
+        return source.value === 'vertexai';
+    }
+    return Boolean(getRegionInput());
+}
+
+/**
+ * 将指定区域写入 #vertexai_region 并触发 SillyTavern 内部保存事件
+ */
+function applyRegion(region, { silent = false, resetRetry = true } = {}) {
+    const input = getRegionInput();
+    if (!input) {
+        if (!silent && window.toastr) {
+            toastr.warning('未找到 Vertex 区域输入框 (#vertexai_region)', 'Vertex 切区');
+        }
+        return false;
+    }
+
+    const trimmed = String(region || '').trim();
+    if (!trimmed) return false;
+
+    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    if (nativeSetter) {
+        nativeSetter.call(input, trimmed);
+    } else {
+        input.value = trimmed;
+    }
+
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    if (window.jQuery) {
+        window.jQuery(input).trigger('input').trigger('change');
+    }
+
+    if (resetRetry) {
+        cancelPendingRetry(false);
+        resetRetryCounters();
+    }
+
+    refreshAllUi();
+
+    if (!silent && window.toastr) {
+        toastr.success(`已切换 Vertex 区域：${trimmed}`, 'Vertex 切区', { timeOut: 1600 });
+    }
+    return true;
+}
+
+/**
+ * 循环切换到下一个区域
+ */
+function cycleNextRegion({ silent = false, resetRetry = true } = {}) {
+    const settings = getSettings();
+    const regions = settings.regions;
+    if (!regions.length) return null;
+
+    const current = getCurrentRegion();
+    const idx = regions.indexOf(current);
+    const nextRegion = idx === -1 ? regions[0] : regions[(idx + 1) % regions.length];
+
+    applyRegion(nextRegion, { silent, resetRetry });
+    return nextRegion;
+}
+
+/* ==========================================================================
+   UI Rendering: API Panel Bar, Extensions Menu (🪄), Floating Pill
+   ========================================================================== */
+
+function createRegionChip(region, currentRegion, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'vrs-chip';
+    if (region === currentRegion) {
+        btn.classList.add('vrs-active');
+    }
+    btn.textContent = region;
+    btn.title = `切换 Vertex 区域为 ${region}`;
+    btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onClick(region);
+    });
+    return btn;
+}
+
+function renderApiBar() {
+    const settings = getSettings();
+    const input = getRegionInput();
+    let bar = document.getElementById('vrs_api_bar');
+
+    if (!settings.showApiBar || !input) {
+        if (bar) bar.remove();
+        return;
+    }
+
+    if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'vrs_api_bar';
+        bar.className = 'vrs-api-bar';
+
+        // 如果输入框在一个横向 flex 容器中，插在父容器下方以免挤变形
+        const parent = input.parentElement;
+        const parentStyle = parent ? window.getComputedStyle(parent) : null;
+        const isRowFlex =
+            parent &&
+            (parent.classList.contains('flex-container') ||
+                (parentStyle && parentStyle.display.includes('flex') && parentStyle.flexDirection === 'row'));
+
+        if (isRowFlex && parent.parentElement) {
+            parent.insertAdjacentElement('afterend', bar);
+        } else {
+            input.insertAdjacentElement('afterend', bar);
+        }
+    }
+
+    const current = getCurrentRegion();
+    bar.innerHTML = '';
+
+    const label = document.createElement('span');
+    label.className = 'vrs-api-bar-label';
+    label.textContent = '快捷切区:';
+    bar.appendChild(label);
+
+    for (const region of settings.regions) {
+        bar.appendChild(
+            createRegionChip(region, current, (r) => {
+                applyRegion(r);
+            }),
+        );
+    }
+}
+
+function renderExtMenu() {
+    const settings = getSettings();
+    const menu = document.getElementById('extensionsMenu');
+    let item = document.getElementById('vrs_ext_menu_item');
+
+    if (!settings.showExtMenu || !menu) {
+        if (item) item.remove();
+        return;
+    }
+
+    if (!item) {
+        item = document.createElement('div');
+        item.id = 'vrs_ext_menu_item';
+        item.className = 'list-group-item flex-container';
+        item.title = '点击循环切换 Vertex 区域，或直接点击下方区域按钮';
+        item.addEventListener('click', (e) => {
+            // 如果点的是具体区域胶囊，由胶囊自己处理
+            if (e.target.closest('.vrs-chip')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            cycleNextRegion();
+        });
+        menu.appendChild(item);
+    }
+
+    const current = getCurrentRegion() || '未设置';
+    item.innerHTML = '';
+
+    const header = document.createElement('div');
+    header.className = 'vrs-ext-menu-header';
+
+    const title = document.createElement('div');
+    title.className = 'vrs-ext-menu-title';
+    title.innerHTML = '<i class="fa-solid fa-globe"></i><span>Vertex 区域</span>';
+
+    const currentBadge = document.createElement('span');
+    currentBadge.className = 'vrs-ext-menu-current';
+    currentBadge.textContent = `[${current}]`;
+
+    header.appendChild(title);
+    header.appendChild(currentBadge);
+    item.appendChild(header);
+
+    const chipsWrap = document.createElement('div');
+    chipsWrap.className = 'vrs-ext-menu-chips';
+    for (const region of settings.regions) {
+        chipsWrap.appendChild(
+            createRegionChip(region, current, (r) => {
+                applyRegion(r);
+            }),
+        );
+    }
+    item.appendChild(chipsWrap);
+}
+
+function clampPillPosition(left, top, el) {
+    const margin = 8;
+    const width = el.offsetWidth || 90;
+    const height = el.offsetHeight || 30;
+    const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+    const maxTop = Math.max(margin, window.innerHeight - height - margin);
+    return {
+        left: Math.min(Math.max(margin, left), maxLeft),
+        top: Math.min(Math.max(margin, top), maxTop),
+    };
+}
+
+function applyPillSavedPosition(pill) {
+    const settings = getSettings();
+    if (settings.floatingPillPos && typeof settings.floatingPillPos.left === 'number') {
+        const clamped = clampPillPosition(settings.floatingPillPos.left, settings.floatingPillPos.top, pill);
+        pill.style.left = `${clamped.left}px`;
+        pill.style.top = `${clamped.top}px`;
+        pill.style.right = 'auto';
+        pill.style.bottom = 'auto';
+    }
+}
+
+function bindFloatingPillEvents(pill) {
+    let pointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let originLeft = 0;
+    let originTop = 0;
+    let moved = false;
+
+    pill.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        pointerId = e.pointerId;
+        pill.setPointerCapture(pointerId);
+        const rect = pill.getBoundingClientRect();
+        startX = e.clientX;
+        startY = e.clientY;
+        originLeft = rect.left;
+        originTop = rect.top;
+        moved = false;
+        pill.classList.add('vrs-dragging');
+    });
+
+    pill.addEventListener('pointermove', (e) => {
+        if (pointerId !== e.pointerId) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        if (!moved && Math.hypot(dx, dy) > 6) {
+            moved = true;
+        }
+        if (moved) {
+            const clamped = clampPillPosition(originLeft + dx, originTop + dy, pill);
+            pill.style.left = `${clamped.left}px`;
+            pill.style.top = `${clamped.top}px`;
+            pill.style.right = 'auto';
+            pill.style.bottom = 'auto';
+        }
+    });
+
+    const finishDrag = (e) => {
+        if (pointerId !== e.pointerId) return;
+        try {
+            pill.releasePointerCapture(pointerId);
+        } catch {
+            // ignore
+        }
+        pointerId = null;
+        pill.classList.remove('vrs-dragging');
+
+        if (moved) {
+            const rect = pill.getBoundingClientRect();
+            const settings = getSettings();
+            settings.floatingPillPos = { left: Math.round(rect.left), top: Math.round(rect.top) };
+            saveSettings();
+        } else {
+            cycleNextRegion();
+        }
+    };
+
+    pill.addEventListener('pointerup', finishDrag);
+    pill.addEventListener('pointercancel', finishDrag);
+}
+
+function renderFloatingPill() {
+    const settings = getSettings();
+    let pill = document.getElementById('vrs_floating_pill');
+
+    if (!settings.showFloatingPill) {
+        if (pill) pill.remove();
+        return;
+    }
+
+    if (!pill) {
+        pill = document.createElement('div');
+        pill.id = 'vrs_floating_pill';
+        pill.title = '点击切换下一个 Vertex 区域（可拖动位置）';
+        pill.innerHTML = '<i class="fa-solid fa-globe vrs-pill-icon"></i><span class="vrs-pill-text"></span>';
+        document.body.appendChild(pill);
+        bindFloatingPillEvents(pill);
+        applyPillSavedPosition(pill);
+    }
+
+    const current = getCurrentRegion() || 'Vertex';
+    const textEl = pill.querySelector('.vrs-pill-text');
+    if (textEl) {
+        textEl.textContent = current;
+    }
+    pill.classList.toggle('vrs-retrying', Boolean(retryState.pendingTimer));
+}
+
+function refreshAllUi() {
+    renderApiBar();
+    renderExtMenu();
+    renderFloatingPill();
+}
+
+/* ==========================================================================
+   429 Detection, Auto-Retry & Auto-Failover
+   ========================================================================== */
+
+function resetRetryCounters() {
+    retryState.retryCountInCurrentRegion = 0;
+    retryState.regionsTriedInCycle = 0;
+}
+
+function cancelPendingRetry(notify = false) {
+    if (retryState.pendingTimer) {
+        clearTimeout(retryState.pendingTimer);
+        retryState.pendingTimer = null;
+        renderFloatingPill();
+        if (notify && window.toastr) {
+            toastr.info('已取消 Vertex 429 自动重试', 'Vertex 切区', { timeOut: 1500 });
+        }
+    }
+}
+
+function isRateLimitText(text) {
+    if (!text) return false;
+    return RATE_LIMIT_PATTERNS.some((re) => re.test(text));
+}
+
+function isGenerationBusy() {
+    const stopBtn = document.getElementById('mes_stop');
+    if (!stopBtn) return false;
+    const style = window.getComputedStyle(stopBtn);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+}
+
+function triggerRegenerate(attempt = 0) {
+    // 等待酒馆结束上一轮报错清理，最多等待 5 秒
+    if (isGenerationBusy() && attempt < 10) {
+        retryState.pendingTimer = setTimeout(() => {
+            retryState.pendingTimer = null;
+            triggerRegenerate(attempt + 1);
+        }, 500);
+        return;
+    }
+
+    retryState.isAutoTriggering = true;
+    try {
+        const regenBtn = document.getElementById('option_regenerate');
+        if (regenBtn) {
+            regenBtn.click();
+        } else {
+            const ctx = getContext();
+            if (ctx && typeof ctx.generate === 'function') {
+                ctx.generate('regenerate');
+            }
+        }
+    } finally {
+        setTimeout(() => {
+            retryState.isAutoTriggering = false;
+        }, 1200);
+    }
+}
+
+function handleVertex429() {
+    const settings = getSettings();
+    if (!settings.autoRetryEnabled) return;
+    if (!isUsingVertexAi()) return;
+
+    // 防抖去重：同一次失败可能同时被 fetch 和 toastr 捕获
+    const now = Date.now();
+    if (now - retryState.last429HandledAt < 2500) return;
+    retryState.last429HandledAt = now;
+
+    // 如果已经在倒计时中，不重复调度
+    if (retryState.pendingTimer) return;
+
+    const currentRegion = getCurrentRegion() || settings.regions[0] || '';
+    const delaySec = Math.max(1, Number(settings.retryDelaySec) || 3);
+    const maxRetries = Math.max(0, Number(settings.maxRetriesPerRegion) || 0);
+
+    // 情况 1：当前区域还可以继续重试
+    if (retryState.retryCountInCurrentRegion < maxRetries) {
+        retryState.retryCountInCurrentRegion += 1;
+        const count = retryState.retryCountInCurrentRegion;
+
+        if (window.toastr) {
+            toastr.warning(
+                `[${currentRegion}] 遇到 429，${delaySec} 秒后自动重试 (${count}/${maxRetries})...`,
+                'Vertex 429 自动重试',
+                { timeOut: delaySec * 1000 },
+            );
+        }
+
+        retryState.pendingTimer = setTimeout(() => {
+            retryState.pendingTimer = null;
+            renderFloatingPill();
+            triggerRegenerate();
+        }, delaySec * 1000);
+        renderFloatingPill();
+        return;
+    }
+
+    // 情况 2：当前区域重试次数已用完，判断是否自动切换下一个区域
+    if (settings.autoSwitchRegion && settings.regions.length > 1) {
+        if (retryState.regionsTriedInCycle + 1 >= settings.regions.length) {
+            resetRetryCounters();
+            if (window.toastr) {
+                toastr.error(
+                    `所有配置区域 (${settings.regions.join(' / ')}) 均返回 429，已停止自动重试。`,
+                    'Vertex 429 自动重试',
+                    { timeOut: 4000 },
+                );
+            }
+            return;
+        }
+
+        const prevRegion = currentRegion;
+        retryState.regionsTriedInCycle += 1;
+        retryState.retryCountInCurrentRegion = 0;
+
+        const nextRegion = cycleNextRegion({ silent: true, resetRetry: false });
+
+        if (window.toastr) {
+            toastr.info(
+                `[${prevRegion}] 持续 429，已自动切至 [${nextRegion}]，${delaySec} 秒后重试...`,
+                'Vertex 自动切区',
+                { timeOut: delaySec * 1000 },
+            );
+        }
+
+        retryState.pendingTimer = setTimeout(() => {
+            retryState.pendingTimer = null;
+            renderFloatingPill();
+            triggerRegenerate();
+        }, delaySec * 1000);
+        renderFloatingPill();
+        return;
+    }
+
+    // 情况 3：未开启自动切区，或只配置了一个区域
+    resetRetryCounters();
+    if (window.toastr) {
+        toastr.warning(
+            `[${currentRegion}] 429 重试已达上限，请手动切换区域。`,
+            'Vertex 429',
+            { timeOut: 3500 },
+        );
+    }
+}
+
+/**
+ * 包装 window.fetch：仅在非 2xx 时只读检测生成接口是否为 429，不干扰正常流式响应
+ */
+function installFetchMonitor() {
+    if (window.__vrsFetchPatched) return;
+    window.__vrsFetchPatched = true;
+
+    const originalFetch = window.fetch.bind(window);
+
+    window.fetch = async function patchedFetch(resource, init) {
+        const url = typeof resource === 'string' ? resource : resource?.url || '';
+        const isGenerateEndpoint = url.includes('/api/backends/chat-completions/generate');
+
+        const response = await originalFetch(resource, init);
+
+        if (isGenerateEndpoint && isUsingVertexAi()) {
+            if (response.status === 429) {
+                handleVertex429();
+            } else if (!response.ok) {
+                // 部分情况下酒馆后端会把上游 429 包装成 500/502/503 返回
+                response
+                    .clone()
+                    .text()
+                    .then((bodyText) => {
+                        if (isRateLimitText(bodyText)) {
+                            handleVertex429();
+                        }
+                    })
+                    .catch(() => {});
+            } else {
+                // HTTP 2xx，重置重试计数
+                resetRetryCounters();
+            }
+        }
+
+        return response;
+    };
+}
+
+/**
+ * 兜底监听 toastr.error：捕获流式传输中途报错（HTTP 200 但 SSE chunk 报 429）的情况
+ */
+function installToastrMonitor() {
+    if (!window.toastr || window.__vrsToastrPatched) return;
+    window.__vrsToastrPatched = true;
+
+    const originalError = window.toastr.error.bind(window.toastr);
+    window.toastr.error = function patchedToastrError(message, title, options) {
+        try {
+            const combined = `${title || ''} ${message || ''}`;
+            if (isUsingVertexAi() && isRateLimitText(combined)) {
+                handleVertex429();
+            }
+        } catch {
+            // ignore
+        }
+        return originalError(message, title, options);
+    };
+}
+
+/* ==========================================================================
+   Settings Panel Binding & Event Listeners
+   ========================================================================== */
+
+function syncSettingsPanelValues() {
+    const s = getSettings();
+    const setVal = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.value = val;
+    };
+    const setChecked = (id, checked) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = Boolean(checked);
+    };
+
+    setVal('vrs_regions_input', s.regions.join(', '));
+    setChecked('vrs_show_api_bar', s.showApiBar);
+    setChecked('vrs_show_ext_menu', s.showExtMenu);
+    setChecked('vrs_show_floating_pill', s.showFloatingPill);
+    setChecked('vrs_auto_retry_enabled', s.autoRetryEnabled);
+    setChecked('vrs_auto_switch_region', s.autoSwitchRegion);
+    setVal('vrs_retry_delay_sec', s.retryDelaySec);
+    setVal('vrs_max_retries_per_region', s.maxRetriesPerRegion);
+}
+
+async function mountSettingsPanel() {
+    const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (!container || document.getElementById('vertex_region_switcher_settings')) return;
+
+    const html = await fetch(`${BASE_URL}settings.html`).then((r) => r.text());
+    container.insertAdjacentHTML('beforeend', html);
+
+    syncSettingsPanelValues();
+
+    const regionsInput = document.getElementById('vrs_regions_input');
+    regionsInput?.addEventListener('change', () => {
+        const s = getSettings();
+        s.regions = parseRegionsText(regionsInput.value);
+        regionsInput.value = s.regions.join(', ');
+        saveSettings();
+        refreshAllUi();
+    });
+
+    const bindCheckbox = (id, key) => {
+        const el = document.getElementById(id);
+        el?.addEventListener('change', () => {
+            const s = getSettings();
+            s[key] = el.checked;
+            saveSettings();
+            refreshAllUi();
+        });
+    };
+
+    bindCheckbox('vrs_show_api_bar', 'showApiBar');
+    bindCheckbox('vrs_show_ext_menu', 'showExtMenu');
+    bindCheckbox('vrs_show_floating_pill', 'showFloatingPill');
+    bindCheckbox('vrs_auto_retry_enabled', 'autoRetryEnabled');
+    bindCheckbox('vrs_auto_switch_region', 'autoSwitchRegion');
+
+    const delayInput = document.getElementById('vrs_retry_delay_sec');
+    delayInput?.addEventListener('change', () => {
+        const s = getSettings();
+        const val = Math.min(60, Math.max(1, parseInt(delayInput.value, 10) || DEFAULT_SETTINGS.retryDelaySec));
+        s.retryDelaySec = val;
+        delayInput.value = val;
+        saveSettings();
+    });
+
+    const maxRetriesInput = document.getElementById('vrs_max_retries_per_region');
+    maxRetriesInput?.addEventListener('change', () => {
+        const s = getSettings();
+        const parsed = parseInt(maxRetriesInput.value, 10);
+        const val = Number.isNaN(parsed) ? DEFAULT_SETTINGS.maxRetriesPerRegion : Math.min(5, Math.max(0, parsed));
+        s.maxRetriesPerRegion = val;
+        maxRetriesInput.value = val;
+        saveSettings();
+    });
+
+    const resetBtn = document.getElementById('vrs_reset_defaults_btn');
+    resetBtn?.addEventListener('click', () => {
+        const s = getSettings();
+        Object.assign(s, { ...DEFAULT_SETTINGS, regions: [...DEFAULT_SETTINGS.regions] });
+        saveSettings();
+        syncSettingsPanelValues();
+        refreshAllUi();
+        if (window.toastr) {
+            toastr.info('已恢复默认设置', 'Vertex 切区');
+        }
+    });
+}
+
+function bindGlobalListeners() {
+    // 监听手动修改 #vertexai_region 输入框时同步按钮高亮
+    document.addEventListener('input', (e) => {
+        if (e.target && e.target.id === 'vertexai_region') {
+            refreshAllUi();
+        }
+    });
+    document.addEventListener('change', (e) => {
+        if (e.target && e.target.id === 'vertexai_region') {
+            refreshAllUi();
+        }
+    });
+
+    // 用户手动点击停止生成按钮 -> 立刻取消自动重试
+    document.addEventListener(
+        'click',
+        (e) => {
+            if (e.target && e.target.closest('#mes_stop')) {
+                cancelPendingRetry(true);
+                resetRetryCounters();
+            }
+            // 用户手动点击发送按钮 -> 如果不是自动重试触发，清空上次计数
+            if (e.target && e.target.closest('#send_but') && !retryState.isAutoTriggering) {
+                cancelPendingRetry(false);
+                resetRetryCounters();
+            }
+        },
+        true,
+    );
+
+    // 窗口大小变化（例如手机横竖屏切换）时保证悬浮胶囊不出界
+    window.addEventListener('resize', () => {
+        const pill = document.getElementById('vrs_floating_pill');
+        if (pill) applyPillSavedPosition(pill);
+    });
+
+    // 订阅 SillyTavern 事件总线
+    const ctx = getContext();
+    if (ctx && ctx.eventSource && ctx.eventTypes) {
+        const { eventSource, eventTypes } = ctx;
+
+        if (eventTypes.APP_READY) {
+            eventSource.on(eventTypes.APP_READY, () => {
+                refreshAllUi();
+            });
+        }
+        if (eventTypes.CHAT_CHANGED) {
+            eventSource.on(eventTypes.CHAT_CHANGED, () => {
+                cancelPendingRetry(false);
+                resetRetryCounters();
+            });
+        }
+        if (eventTypes.MESSAGE_RECEIVED) {
+            eventSource.on(eventTypes.MESSAGE_RECEIVED, () => {
+                cancelPendingRetry(false);
+                resetRetryCounters();
+            });
+        }
+        if (eventTypes.GENERATION_STARTED) {
+            eventSource.on(eventTypes.GENERATION_STARTED, () => {
+                if (!retryState.isAutoTriggering) {
+                    cancelPendingRetry(false);
+                    resetRetryCounters();
+                }
+            });
+        }
+    }
+}
+
+async function init() {
+    getSettings();
+    installFetchMonitor();
+    installToastrMonitor();
+    await mountSettingsPanel();
+    bindGlobalListeners();
+    refreshAllUi();
+
+    // 兜底：部分酒馆配置在页面加载后异步填充 #vertexai_region 的初始值
+    setTimeout(refreshAllUi, 1200);
+}
+
+if (window.jQuery) {
+    window.jQuery(() => {
+        init().catch((err) => console.error(`[${MODULE_NAME}] init error:`, err));
+    });
+} else {
+    document.addEventListener('DOMContentLoaded', () => {
+        init().catch((err) => console.error(`[${MODULE_NAME}] init error:`, err));
+    });
+}

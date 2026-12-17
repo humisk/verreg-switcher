@@ -1,0 +1,192 @@
+/* ==========================================================================
+   Vertex Region Switcher & 429 Auto-Retry Styles
+   Uses SillyTavern CSS variables to blend cleanly with any theme.
+   ========================================================================== */
+
+/* --- 扩展设置面板 --- */
+.vrs-settings .vrs-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 0;
+}
+
+.vrs-settings .vrs-section-title {
+    font-weight: 600;
+    font-size: 0.92em;
+    opacity: 0.9;
+    margin-bottom: 2px;
+}
+
+.vrs-settings .vrs-label {
+    font-size: 0.88em;
+    opacity: 0.85;
+}
+
+.vrs-settings .vrs-hint {
+    font-size: 0.8em;
+    opacity: 0.72;
+    line-height: 1.4;
+}
+
+.vrs-settings .vrs-grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 4px;
+}
+
+.vrs-settings .vrs-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.vrs-settings .vrs-actions {
+    margin-top: 10px;
+    display: flex;
+    justify-content: flex-end;
+}
+
+/* --- API 连接面板快捷切区栏 --- */
+.vrs-api-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0 10px 0;
+    padding: 4px 2px;
+}
+
+.vrs-api-bar-label {
+    font-size: 0.82em;
+    opacity: 0.75;
+    margin-right: 2px;
+    user-select: none;
+}
+
+.vrs-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 10px;
+    min-height: 26px;
+    border-radius: 999px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.45));
+    background: var(--SmartThemeBlurTintColor, rgba(128, 128, 128, 0.12));
+    color: var(--SmartThemeBodyColor, inherit);
+    font-size: 0.84em;
+    line-height: 1.2;
+    cursor: pointer;
+    user-select: none;
+    transition: transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.vrs-chip:hover {
+    border-color: var(--SmartThemeQuoteColor, #4ea1ff);
+}
+
+.vrs-chip:active {
+    transform: scale(0.95);
+}
+
+.vrs-chip.vrs-active {
+    background: var(--SmartThemeQuoteColor, #4ea1ff);
+    border-color: var(--SmartThemeQuoteColor, #4ea1ff);
+    color: #fff;
+    font-weight: 600;
+}
+
+/* --- 魔法棒扩展菜单 (#extensionsMenu) 入口 --- */
+#vrs_ext_menu_item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    cursor: pointer;
+}
+
+.vrs-ext-menu-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+}
+
+.vrs-ext-menu-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.92em;
+}
+
+.vrs-ext-menu-current {
+    font-size: 0.8em;
+    opacity: 0.78;
+    font-family: monospace;
+}
+
+.vrs-ext-menu-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.vrs-ext-menu-chips .vrs-chip {
+    padding: 2px 8px;
+    min-height: 24px;
+    font-size: 0.8em;
+}
+
+/* --- 迷你悬浮胶囊 --- */
+#vrs_floating_pill {
+    position: fixed;
+    right: 12px;
+    bottom: 110px;
+    z-index: 2999;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.5));
+    background: var(--SmartThemeBlurTintColor, rgba(30, 32, 40, 0.82));
+    color: var(--SmartThemeBodyColor, #eee);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.28);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: opacity 0.15s ease, transform 0.1s ease;
+}
+
+#vrs_floating_pill.vrs-dragging {
+    cursor: grabbing;
+    opacity: 0.85;
+    transform: scale(1.04);
+}
+
+#vrs_floating_pill.vrs-retrying {
+    border-color: #f59e0b;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.45);
+}
+
+#vrs_floating_pill .vrs-pill-icon {
+    font-size: 12px;
+    opacity: 0.85;
+}
+
+#vrs_floating_pill .vrs-pill-text {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

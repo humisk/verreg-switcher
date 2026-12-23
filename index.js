@@ -31,14 +31,30 @@ const RATE_LIMIT_PATTERNS = [
     /rate\s*limit/i,
 ];
 
+const PROTECT_MIN_CHARS = 15;
+
 const retryState = {
     retryCountInCurrentRegion: 0,
     regionsTriedInCycle: 0,
     triedFallbackRegions: new Set(),
     hasTriedPrimary: false,
     pendingTimer: null,
+    countdownInterval: null,
+    countdownRemainingSec: 0,
+    countdownLabel: '',
     last429HandledAt: 0,
     isAutoTriggering: false,
+};
+
+const generationSession = {
+    active: false,
+    startedAt: 0,
+    lastEndedAt: 0,
+    chatLengthAtStart: 0,
+    lastMsgIsUserAtStart: true,
+    lastMsgTextAtStart: '',
+    lastSwipeIdAtStart: 0,
+    streamCharCount: 0,
 };
 
 function getContext() {
@@ -464,6 +480,10 @@ function bindFloatingPillEvents(pill) {
             const settings = getSettings();
             settings.floatingPillPos = { left: Math.round(rect.left), top: Math.round(rect.top) };
             saveSettings();
+        } else if (retryState.pendingTimer) {
+            // 倒计时期间点击悬浮胶囊 -> 立即紧急停止自动重刷
+            cancelPendingRetry(true);
+            resetRetryCounters();
         } else {
             cycleNextRegion();
         }
@@ -471,6 +491,40 @@ function bindFloatingPillEvents(pill) {
 
     pill.addEventListener('pointerup', finishDrag);
     pill.addEventListener('pointercancel', finishDrag);
+}
+
+function renderCancelBanner() {
+    let banner = document.getElementById('vrs_cancel_banner');
+    if (!retryState.pendingTimer) {
+        if (banner) banner.remove();
+        return;
+    }
+
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'vrs_cancel_banner';
+        banner.innerHTML =
+            '<span class="vrs-banner-text"></span>' +
+            '<button type="button" class="vrs-banner-stop-btn"><i class="fa-solid fa-hand"></i><span class="vrs-banner-btn-label"></span></button>';
+        const stopBtn = banner.querySelector('.vrs-banner-stop-btn');
+        stopBtn?.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelPendingRetry(true);
+            resetRetryCounters();
+        });
+        document.body.appendChild(banner);
+    }
+
+    const sec = Math.max(0, retryState.countdownRemainingSec);
+    const textEl = banner.querySelector('.vrs-banner-text');
+    const btnLabelEl = banner.querySelector('.vrs-banner-btn-label');
+    if (textEl) {
+        textEl.textContent = retryState.countdownLabel || '即将自动重试 Vertex 请求';
+    }
+    if (btnLabelEl) {
+        btnLabelEl.textContent = sec > 0 ? `停止重刷 (${sec}s)` : '停止重刷';
+    }
 }
 
 function renderFloatingPill() {
@@ -492,12 +546,25 @@ function renderFloatingPill() {
         applyPillSavedPosition(pill);
     }
 
+    const isRetrying = Boolean(retryState.pendingTimer);
     const current = getCurrentRegion() || 'Vertex';
+    const iconEl = pill.querySelector('.vrs-pill-icon');
     const textEl = pill.querySelector('.vrs-pill-text');
-    if (textEl) {
-        textEl.textContent = current;
+    if (iconEl) {
+        iconEl.className = isRetrying ? 'fa-solid fa-hand vrs-pill-icon' : 'fa-solid fa-globe vrs-pill-icon';
     }
-    pill.classList.toggle('vrs-retrying', Boolean(retryState.pendingTimer));
+    if (textEl) {
+        if (isRetrying) {
+            const sec = Math.max(0, retryState.countdownRemainingSec);
+            textEl.textContent = sec > 0 ? `取消 (${sec}s)` : '取消重刷';
+        } else {
+            textEl.textContent = current;
+        }
+    }
+    pill.title = isRetrying
+        ? '点击立即取消 Vertex 自动重试'
+        : '点击切换下一个 Vertex 区域（可拖动位置）';
+    pill.classList.toggle('vrs-retrying', isRetrying);
 }
 
 function refreshAllUi() {
@@ -570,14 +637,127 @@ function pickNextFailoverRegion(currentRegion, settings) {
 }
 
 function cancelPendingRetry(notify = false) {
+    let hadPending = false;
     if (retryState.pendingTimer) {
         clearTimeout(retryState.pendingTimer);
         retryState.pendingTimer = null;
-        renderFloatingPill();
-        if (notify && window.toastr) {
-            toastr.info('已取消 Vertex 429 自动重试', 'Vertex 切区', { timeOut: 1500 });
+        hadPending = true;
+    }
+    if (retryState.countdownInterval) {
+        clearInterval(retryState.countdownInterval);
+        retryState.countdownInterval = null;
+    }
+    retryState.countdownRemainingSec = 0;
+    retryState.countdownLabel = '';
+    renderCancelBanner();
+    renderFloatingPill();
+
+    if (hadPending && notify && window.toastr) {
+        toastr.info('已取消 Vertex 429 自动重试', 'Vertex 切区', { timeOut: 1800 });
+    }
+}
+
+function beginGenerationSession() {
+    const ctx = getContext();
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    const lastMsg = chat.length > 0 ? chat[chat.length - 1] : null;
+
+    generationSession.active = true;
+    generationSession.startedAt = Date.now();
+    generationSession.chatLengthAtStart = chat.length;
+    generationSession.lastMsgIsUserAtStart = lastMsg ? Boolean(lastMsg.is_user) : true;
+    generationSession.lastMsgTextAtStart = lastMsg ? String(lastMsg.mes || '').trim() : '';
+    generationSession.lastSwipeIdAtStart = lastMsg && typeof lastMsg.swipe_id === 'number' ? lastMsg.swipe_id : 0;
+    generationSession.streamCharCount = 0;
+}
+
+function endGenerationSession() {
+    if (generationSession.active) {
+        generationSession.active = false;
+        generationSession.lastEndedAt = Date.now();
+    }
+}
+
+function isWithinMainGenerationWindow() {
+    if (generationSession.active) return true;
+    if (generationSession.lastEndedAt && Date.now() - generationSession.lastEndedAt <= 3000) return true;
+    return false;
+}
+
+/**
+ * 已有正文保护：检测本次生成是否已经产出实质正文内容。
+ * 只要已经吐出正文，就绝不允许自动重刷覆盖用户的回复。
+ */
+function hasSubstantialGeneratedOutput() {
+    if (generationSession.streamCharCount >= PROTECT_MIN_CHARS) {
+        return true;
+    }
+
+    const ctx = getContext();
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    const lastMsg = chat.length > 0 ? chat[chat.length - 1] : null;
+    if (!lastMsg) return false;
+
+    const currentText = String(lastMsg.mes || '').trim();
+
+    // 情况 A：本次生成新增了一条非用户消息，且已有实质正文
+    if (chat.length > generationSession.chatLengthAtStart && !lastMsg.is_user) {
+        if (currentText.length >= PROTECT_MIN_CHARS) {
+            return true;
         }
     }
+
+    // 情况 B：在已有 AI 消息上重刷/Swipe，且新内容长度达到保护阈值且发生了实质变化
+    if (!lastMsg.is_user && !generationSession.lastMsgIsUserAtStart) {
+        const swipeChanged =
+            typeof lastMsg.swipe_id === 'number' && lastMsg.swipe_id !== generationSession.lastSwipeIdAtStart;
+        const textChanged = currentText !== generationSession.lastMsgTextAtStart;
+        if ((swipeChanged || textChanged) && currentText.length >= PROTECT_MIN_CHARS) {
+            return true;
+        }
+    }
+
+    // 情况 C：兜底检查 DOM 中最后一条非用户消息的实时流式文本（兼容流式尚未写回 chat 数组时）
+    const lastMesEl = document.querySelector('#chat .mes:last-of-type');
+    if (lastMesEl && lastMesEl.getAttribute('is_user') === 'false') {
+        const domText = String(lastMesEl.querySelector('.mes_text')?.textContent || '').trim();
+        if (
+            domText.length >= PROTECT_MIN_CHARS &&
+            (chat.length > generationSession.chatLengthAtStart || domText !== generationSession.lastMsgTextAtStart)
+        ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function scheduleRetry(delaySec, label, action) {
+    cancelPendingRetry(false);
+    retryState.countdownRemainingSec = delaySec;
+    retryState.countdownLabel = label;
+
+    retryState.countdownInterval = setInterval(() => {
+        retryState.countdownRemainingSec = Math.max(0, retryState.countdownRemainingSec - 1);
+        renderCancelBanner();
+        renderFloatingPill();
+    }, 1000);
+
+    retryState.pendingTimer = setTimeout(() => {
+        if (retryState.countdownInterval) {
+            clearInterval(retryState.countdownInterval);
+            retryState.countdownInterval = null;
+        }
+        retryState.pendingTimer = null;
+        retryState.countdownRemainingSec = 0;
+        retryState.countdownLabel = '';
+        renderCancelBanner();
+        renderFloatingPill();
+        action();
+    }, delaySec * 1000);
+
+    renderCancelBanner();
+    renderFloatingPill();
 }
 
 function isRateLimitText(text) {
@@ -593,10 +773,22 @@ function isGenerationBusy() {
 }
 
 function triggerRegenerate(attempt = 0) {
+    // 真正触发重刷前的最后一道复检：若正文已生成出来，立刻刹车保护
+    if (hasSubstantialGeneratedOutput()) {
+        cancelPendingRetry(false);
+        resetRetryCounters();
+        if (window.toastr) {
+            toastr.info('检测到本次已生成正文，已取消自动重刷以保护回复。', 'Vertex 正文保护', { timeOut: 3500 });
+        }
+        return;
+    }
+
     // 等待酒馆结束上一轮报错清理，最多等待 5 秒
     if (isGenerationBusy() && attempt < 10) {
         retryState.pendingTimer = setTimeout(() => {
             retryState.pendingTimer = null;
+            renderCancelBanner();
+            renderFloatingPill();
             triggerRegenerate(attempt + 1);
         }, 500);
         return;
@@ -620,10 +812,15 @@ function triggerRegenerate(attempt = 0) {
     }
 }
 
-function handleVertex429() {
+function handleVertex429({ source = 'fetch' } = {}) {
     const settings = getSettings();
     if (!settings.autoRetryEnabled) return;
     if (!isUsingVertexAi()) return;
+
+    // 保险 3：如果是 toastr 兜底捕获，必须在主聊天生成窗口期内，防止后台插件（摘要/记忆等）误触发
+    if (source === 'toastr' && !isWithinMainGenerationWindow()) {
+        return;
+    }
 
     // 防抖去重：同一次失败可能同时被 fetch 和 toastr 捕获
     const now = Date.now();
@@ -632,6 +829,19 @@ function handleVertex429() {
 
     // 如果已经在倒计时中，不重复调度
     if (retryState.pendingTimer) return;
+
+    // 保险 1：已有正文保护，绝不覆盖已经写出来的回复
+    if (hasSubstantialGeneratedOutput()) {
+        resetRetryCounters();
+        if (window.toastr) {
+            toastr.warning(
+                '检测到 429 报错，但本次已生成部分正文，为防止覆盖回复已跳过自动重刷。',
+                'Vertex 正文保护',
+                { timeOut: 4000 },
+            );
+        }
+        return;
+    }
 
     const currentRegion = getCurrentRegion() || settings.regions[0] || '';
     const delaySec = Math.max(1, Number(settings.retryDelaySec) || 3);
@@ -650,12 +860,9 @@ function handleVertex429() {
             );
         }
 
-        retryState.pendingTimer = setTimeout(() => {
-            retryState.pendingTimer = null;
-            renderFloatingPill();
+        scheduleRetry(delaySec, `[${currentRegion}] 429 重试 (${count}/${maxRetries})`, () => {
             triggerRegenerate();
-        }, delaySec * 1000);
-        renderFloatingPill();
+        });
         return;
     }
 
@@ -686,12 +893,12 @@ function handleVertex429() {
             toastr.info(msg, 'Vertex 自动切区', { timeOut: delaySec * 1000 });
         }
 
-        retryState.pendingTimer = setTimeout(() => {
-            retryState.pendingTimer = null;
-            renderFloatingPill();
+        const bannerLabel = nextPick.isPrimaryProbe
+            ? `回切主区 [${nextPick.region}] 试探`
+            : `切换至 [${nextPick.region}] 重试`;
+        scheduleRetry(delaySec, bannerLabel, () => {
             triggerRegenerate();
-        }, delaySec * 1000);
-        renderFloatingPill();
+        });
         return;
     }
 
@@ -706,8 +913,22 @@ function handleVertex429() {
     }
 }
 
+function isQuietOrInternalRequest(init) {
+    try {
+        if (!init || typeof init.body !== 'string') return false;
+        const parsed = JSON.parse(init.body);
+        const reqType = String(parsed?.type || '').toLowerCase();
+        if (reqType === 'quiet' || reqType === 'extension_internal' || reqType === 'impersonate') {
+            return true;
+        }
+    } catch {
+        // ignore non-JSON body
+    }
+    return false;
+}
+
 /**
- * 包装 window.fetch：仅在非 2xx 时只读检测生成接口是否为 429，不干扰正常流式响应
+ * 包装 window.fetch：仅在非 2xx 时只读检测主聊天生成接口是否为 429，不干扰正常流式响应
  */
 function installFetchMonitor() {
     if (window.__vrsFetchPatched) return;
@@ -718,12 +939,13 @@ function installFetchMonitor() {
     window.fetch = async function patchedFetch(resource, init) {
         const url = typeof resource === 'string' ? resource : resource?.url || '';
         const isGenerateEndpoint = url.includes('/api/backends/chat-completions/generate');
+        const isBackgroundQuiet = isGenerateEndpoint && isQuietOrInternalRequest(init);
 
         const response = await originalFetch(resource, init);
 
-        if (isGenerateEndpoint && isUsingVertexAi()) {
+        if (isGenerateEndpoint && !isBackgroundQuiet && isUsingVertexAi()) {
             if (response.status === 429) {
-                handleVertex429();
+                handleVertex429({ source: 'fetch' });
             } else if (!response.ok) {
                 // 部分情况下酒馆后端会把上游 429 包装成 500/502/503 返回
                 response
@@ -731,7 +953,7 @@ function installFetchMonitor() {
                     .text()
                     .then((bodyText) => {
                         if (isRateLimitText(bodyText)) {
-                            handleVertex429();
+                            handleVertex429({ source: 'fetch' });
                         }
                     })
                     .catch(() => {});
@@ -746,7 +968,7 @@ function installFetchMonitor() {
 }
 
 /**
- * 兜底监听 toastr.error：捕获流式传输中途报错（HTTP 200 但 SSE chunk 报 429）的情况
+ * 兜底监听 toastr.error：仅在主聊天生成窗口期内捕获流式传输报错 429
  */
 function installToastrMonitor() {
     if (!window.toastr || window.__vrsToastrPatched) return;
@@ -757,7 +979,7 @@ function installToastrMonitor() {
         try {
             const combined = `${title || ''} ${message || ''}`;
             if (isUsingVertexAi() && isRateLimitText(combined)) {
-                handleVertex429();
+                handleVertex429({ source: 'toastr' });
             }
         } catch {
             // ignore
@@ -944,22 +1166,43 @@ function bindGlobalListeners() {
         }
         if (eventTypes.CHAT_CHANGED) {
             eventSource.on(eventTypes.CHAT_CHANGED, () => {
+                endGenerationSession();
                 cancelPendingRetry(false);
                 resetRetryCounters();
             });
         }
         if (eventTypes.MESSAGE_RECEIVED) {
             eventSource.on(eventTypes.MESSAGE_RECEIVED, () => {
+                endGenerationSession();
                 cancelPendingRetry(false);
                 resetRetryCounters();
             });
         }
         if (eventTypes.GENERATION_STARTED) {
             eventSource.on(eventTypes.GENERATION_STARTED, () => {
+                beginGenerationSession();
                 if (!retryState.isAutoTriggering) {
                     cancelPendingRetry(false);
                     resetRetryCounters();
                 }
+            });
+        }
+        if (eventTypes.STREAM_TOKEN_RECEIVED) {
+            eventSource.on(eventTypes.STREAM_TOKEN_RECEIVED, (text) => {
+                const len = String(text || '').trim().length;
+                if (len > generationSession.streamCharCount) {
+                    generationSession.streamCharCount = len;
+                }
+            });
+        }
+        if (eventTypes.GENERATION_ENDED) {
+            eventSource.on(eventTypes.GENERATION_ENDED, () => {
+                endGenerationSession();
+            });
+        }
+        if (eventTypes.GENERATION_STOPPED) {
+            eventSource.on(eventTypes.GENERATION_STOPPED, () => {
+                endGenerationSession();
             });
         }
     }

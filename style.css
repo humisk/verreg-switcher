@@ -153,28 +153,33 @@
     gap: 5px;
     padding: 6px 11px;
     border-radius: 999px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.5));
-    background: var(--SmartThemeBlurTintColor, rgba(30, 32, 40, 0.82));
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.45));
+    background: var(--SmartThemeBlurTintColor, rgba(30, 32, 40, 0.72));
     color: var(--SmartThemeBodyColor, #eee);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.28);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+    opacity: 0.45;
     font-size: 12px;
     font-weight: 600;
     cursor: grab;
     user-select: none;
     touch-action: none;
     -webkit-tap-highlight-color: transparent;
-    transition: opacity 0.15s ease, transform 0.1s ease;
+    transition: opacity 0.18s ease, transform 0.1s ease;
+}
+
+#vrs_floating_pill:hover,
+#vrs_floating_pill:active {
+    opacity: 0.92;
 }
 
 #vrs_floating_pill.vrs-dragging {
     cursor: grabbing;
-    opacity: 0.85;
+    opacity: 0.92;
     transform: scale(1.04);
 }
 
 #vrs_floating_pill.vrs-retrying {
+    opacity: 0.95;
     border-color: #ef4444;
     background: rgba(220, 38, 38, 0.92);
     color: #fff;
